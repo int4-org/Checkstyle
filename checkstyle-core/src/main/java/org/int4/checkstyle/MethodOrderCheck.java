@@ -38,16 +38,35 @@ import com.puppycrawl.tools.checkstyle.api.TokenTypes;
 /**
  * Enforces that methods are declared in high-to-low level order: a method that
  * calls another method declared in the same type must appear before that method.
+ * Calls from nested, local and anonymous types to methods of their enclosing
+ * type are also checked against source order.
  * <p>
  * Calls are resolved by method name and argument count for unqualified calls,
- * {@code this.name(...)} calls and {@code TypeName.name(...)} calls on the same
- * type. Calls made through other receivers, calls inside nested or anonymous
- * types, and calls to constructors are not resolved.
+ * {@code this.name(...)} calls, {@code Outer.this.name(...)} calls and
+ * {@code TypeName.name(...)} calls. Calls made through other receivers are not
+ * resolved.
  */
 public final class MethodOrderCheck extends AbstractCheck {
   private static final int[] TOKENS = {
     TokenTypes.OBJBLOCK
   };
+
+  private final List<TypeInfo> types = new ArrayList<>();
+
+  /**
+   * A type body being checked.
+   */
+  private static final class TypeInfo {
+    final DetailAST objBlock;
+    final String name;
+    final List<DeclaredMethod> methods = new ArrayList<>();
+    TypeInfo enclosing;
+
+    TypeInfo(DetailAST objBlock, String name) {
+      this.objBlock = objBlock;
+      this.name = name;
+    }
+  }
 
   /**
    * A method or constructor declared directly in a type body.
@@ -58,15 +77,37 @@ public final class MethodOrderCheck extends AbstractCheck {
    * @param ast the method declaration node
    * @param index the declaration order within the type body
    */
-  private record DeclaredMethod(String name, int parameterCount, boolean varargs, DetailAST ast, int index) {}
+  private record DeclaredMethod(String name, int parameterCount, boolean varargs, DetailAST ast, int index) {
+  }
+
+  /**
+   * The receiver of a method call.
+   */
+  private enum Receiver {
+    LEXICAL,
+    THIS,
+    EXPLICIT_TYPE
+  }
 
   /**
    * A call to a method.
    *
    * @param name the called method name
    * @param argumentCount the number of arguments
+   * @param receiver how the receiver is written
+   * @param receiverType the explicit receiver type name, if any
    */
-  private record Call(String name, int argumentCount) {}
+  private record Call(String name, int argumentCount, Receiver receiver, String receiverType) {
+  }
+
+  /**
+   * A resolved method call target.
+   *
+   * @param type the type declaring the target
+   * @param methods the matching methods
+   */
+  private record Resolution(TypeInfo type, List<DeclaredMethod> methods) {
+  }
 
   /**
    * Constructs a new instance.
@@ -90,140 +131,223 @@ public final class MethodOrderCheck extends AbstractCheck {
   }
 
   @Override
-  public void visitToken(DetailAST ast) {
-    List<DeclaredMethod> methods = collectMethods(ast);
-
-    if(methods.size() < 2) {
-      return;
-    }
-
-    String typeName = declaredTypeName(ast);
-    Map<String, List<DeclaredMethod>> methodsByName = new HashMap<>();
-
-    for(DeclaredMethod method : methods) {
-      methodsByName.computeIfAbsent(method.name(), ignored -> new ArrayList<>()).add(method);
-    }
-
-    for(DeclaredMethod caller : methods) {
-      List<Call> calls = new ArrayList<>();
-
-      collectCalls(caller.ast(), typeName, calls);
-
-      Set<String> reportedTargets = new HashSet<>();
-
-      for(Call call : calls) {
-        List<DeclaredMethod> targets = resolve(methodsByName, call);
-
-        if(!targets.isEmpty() && targets.stream().allMatch(target -> target.index() < caller.index())) {
-          if(reportedTargets.add(call.name())) {
-            int targetLine = targets.get(0).ast().getLineNo();
-
-            log(caller.ast(), "method.order", caller.name(), call.name(), targetLine);
-          }
-        }
-      }
-    }
+  public void beginTree(DetailAST rootAST) {
+    types.clear();
   }
 
-  private static List<DeclaredMethod> collectMethods(DetailAST objBlock) {
-    List<DeclaredMethod> methods = new ArrayList<>();
+  @Override
+  public void visitToken(DetailAST ast) {
+    TypeInfo type = new TypeInfo(ast, declaredTypeName(ast));
+    int index = 0;
 
-    for(DetailAST child = objBlock.getFirstChild(); child != null; child = child.getNextSibling()) {
-      int type = child.getType();
+    for(DetailAST child = ast.getFirstChild(); child != null; child = child.getNextSibling()) {
+      int childType = child.getType();
 
-      if(type == TokenTypes.METHOD_DEF || type == TokenTypes.CTOR_DEF) {
+      if(childType == TokenTypes.METHOD_DEF || childType == TokenTypes.CTOR_DEF) {
         String name = methodName(child);
 
         if(name != null) {
-          int parameterCount = countParameters(child);
-          boolean varargs = hasVarargs(child);
-
-          methods.add(new DeclaredMethod(name, parameterCount, varargs, child, methods.size()));
+          type.methods.add(new DeclaredMethod(name, countParameters(child), hasVarargs(child), child, index++));
         }
       }
     }
 
-    return methods;
+    types.add(type);
   }
 
-  private static void collectCalls(DetailAST ast, String typeName, List<Call> calls) {
+  @Override
+  public void finishTree(DetailAST rootAST) {
+    if(types.isEmpty()) {
+      return;
+    }
+
+    Map<DetailAST, TypeInfo> typesByBlock = new HashMap<>();
+
+    for(TypeInfo type : types) {
+      typesByBlock.put(type.objBlock, type);
+    }
+
+    for(TypeInfo type : types) {
+      type.enclosing = findEnclosingType(type, typesByBlock);
+    }
+
+    for(TypeInfo type : types) {
+      checkType(type);
+    }
+  }
+
+  private void checkType(TypeInfo type) {
+    for(DeclaredMethod caller : type.methods) {
+      List<Call> calls = new ArrayList<>();
+
+      collectCalls(caller.ast(), calls);
+
+      Set<Resolution> reportedTargets = new HashSet<>();
+
+      for(Call call : calls) {
+        Resolution resolution = resolve(type, call);
+
+        if(resolution != null && isViolation(type, caller, resolution) && reportedTargets.add(resolution)) {
+          DeclaredMethod target = resolution.methods().get(0);
+
+          log(caller.ast(), "method.order", caller.name(), call.name(), target.ast().getLineNo());
+        }
+      }
+    }
+  }
+
+  private static boolean isViolation(TypeInfo callerType, DeclaredMethod caller, Resolution resolution) {
+    List<DeclaredMethod> targets = resolution.methods();
+
+    if(resolution.type() == callerType) {
+      return targets.stream().allMatch(target -> target.index() < caller.index());
+    }
+
+    return targets.stream().allMatch(target -> isBefore(target.ast(), caller.ast()));
+  }
+
+  private static Resolution resolve(TypeInfo callerType, Call call) {
+    if(call.receiver() == Receiver.THIS) {
+      return resolutionFor(callerType, call);
+    }
+
+    if(call.receiver() == Receiver.EXPLICIT_TYPE) {
+      TypeInfo targetType = findTypeByName(callerType, call.receiverType());
+
+      return targetType == null ? null : resolutionFor(targetType, call);
+    }
+
+    for(TypeInfo type = callerType; type != null; type = type.enclosing) {
+      Resolution resolution = resolutionFor(type, call);
+
+      if(resolution != null) {
+        return resolution;
+      }
+    }
+
+    return null;
+  }
+
+  private static Resolution resolutionFor(TypeInfo type, Call call) {
+    List<DeclaredMethod> targets = matchingMethods(type, call);
+
+    return targets.isEmpty() ? null : new Resolution(type, targets);
+  }
+
+  private static TypeInfo findTypeByName(TypeInfo start, String name) {
+    for(TypeInfo type = start; type != null; type = type.enclosing) {
+      if(!type.name.isEmpty() && type.name.equals(name)) {
+        return type;
+      }
+    }
+
+    return null;
+  }
+
+  private static TypeInfo findEnclosingType(TypeInfo type, Map<DetailAST, TypeInfo> typesByBlock) {
+    for(DetailAST node = type.objBlock.getParent(); node != null; node = node.getParent()) {
+      if(node.getType() == TokenTypes.OBJBLOCK) {
+        TypeInfo enclosing = typesByBlock.get(node);
+
+        if(enclosing != null) {
+          return enclosing;
+        }
+      }
+    }
+
+    return null;
+  }
+
+  private static List<DeclaredMethod> matchingMethods(TypeInfo type, Call call) {
+    List<DeclaredMethod> exact = new ArrayList<>();
+    List<DeclaredMethod> varargs = new ArrayList<>();
+
+    for(DeclaredMethod method : type.methods) {
+      if(method.name().equals(call.name())) {
+        if(method.parameterCount() == call.argumentCount()) {
+          exact.add(method);
+        }
+        else if(method.varargs() && call.argumentCount() >= method.parameterCount() - 1) {
+          varargs.add(method);
+        }
+      }
+    }
+
+    return exact.isEmpty() ? varargs : exact;
+  }
+
+  private static void collectCalls(DetailAST ast, List<Call> calls) {
     for(DetailAST child = ast.getFirstChild(); child != null; child = child.getNextSibling()) {
       int type = child.getType();
 
-      if(isNestedType(type) || type == TokenTypes.OBJBLOCK || type == TokenTypes.METHOD_DEF || type == TokenTypes.CTOR_DEF || type == TokenTypes.COMPACT_CTOR_DEF) {
+      if(isType(type) || type == TokenTypes.OBJBLOCK || type == TokenTypes.METHOD_DEF || type == TokenTypes.CTOR_DEF || type == TokenTypes.COMPACT_CTOR_DEF) {
         continue;
       }
 
       if(type == TokenTypes.METHOD_CALL) {
-        Call call = callOf(child, typeName);
+        Call call = callOf(child);
 
         if(call != null) {
           calls.add(call);
         }
       }
 
-      collectCalls(child, typeName, calls);
+      collectCalls(child, calls);
     }
   }
 
-  private static Call callOf(DetailAST methodCall, String typeName) {
+  private static Call callOf(DetailAST methodCall) {
     DetailAST target = methodCall.getFirstChild();
-    String name = null;
+    Call call = null;
 
     if(target != null) {
       if(target.getType() == TokenTypes.IDENT) {
-        name = target.getText();
+        call = new Call(target.getText(), countArguments(methodCall.findFirstToken(TokenTypes.ELIST)), Receiver.LEXICAL, "");
       }
       else if(target.getType() == TokenTypes.DOT) {
         DetailAST receiver = target.getFirstChild();
         DetailAST identifier = target.getLastChild();
 
-        if(receiver != null && identifier != null && identifier.getType() == TokenTypes.IDENT && isOwnReceiver(receiver, typeName)) {
-          name = identifier.getText();
+        if(identifier != null && identifier.getType() == TokenTypes.IDENT) {
+          if(receiver != null && receiver.getType() == TokenTypes.LITERAL_THIS) {
+            call = new Call(identifier.getText(), countArguments(methodCall.findFirstToken(TokenTypes.ELIST)), Receiver.THIS, "");
+          }
+          else if(receiver != null) {
+            String typeName = explicitTypeName(receiver);
+
+            if(typeName != null) {
+              call = new Call(identifier.getText(), countArguments(methodCall.findFirstToken(TokenTypes.ELIST)), Receiver.EXPLICIT_TYPE, typeName);
+            }
+          }
         }
       }
     }
 
-    if(name == null) {
-      return null;
-    }
-
-    return new Call(name, countArguments(methodCall.findFirstToken(TokenTypes.ELIST)));
+    return call;
   }
 
-  private static boolean isOwnReceiver(DetailAST receiver, String typeName) {
-    return receiver.getType() == TokenTypes.LITERAL_THIS
-      || receiver.getType() == TokenTypes.IDENT && !typeName.isEmpty() && receiver.getText().equals(typeName);
-  }
-
-  private static List<DeclaredMethod> resolve(Map<String, List<DeclaredMethod>> methodsByName, Call call) {
-    List<DeclaredMethod> candidates = methodsByName.get(call.name());
-
-    if(candidates == null) {
-      return List.of();
+  private static String explicitTypeName(DetailAST receiver) {
+    if(receiver.getType() == TokenTypes.IDENT) {
+      return receiver.getText();
     }
 
-    List<DeclaredMethod> exact = new ArrayList<>();
+    if(receiver.getType() == TokenTypes.DOT) {
+      DetailAST first = receiver.getFirstChild();
+      DetailAST last = receiver.getLastChild();
 
-    for(DeclaredMethod candidate : candidates) {
-      if(candidate.parameterCount() == call.argumentCount()) {
-        exact.add(candidate);
+      if(first != null && last != null && first.getType() == TokenTypes.IDENT && last.getType() == TokenTypes.LITERAL_THIS) {
+        return first.getText();
       }
     }
 
-    if(!exact.isEmpty()) {
-      return exact;
-    }
+    return null;
+  }
 
-    List<DeclaredMethod> varargs = new ArrayList<>();
+  private static boolean isBefore(DetailAST first, DetailAST second) {
+    int firstLine = first.getLineNo();
+    int secondLine = second.getLineNo();
 
-    for(DeclaredMethod candidate : candidates) {
-      if(candidate.varargs() && call.argumentCount() >= candidate.parameterCount() - 1) {
-        varargs.add(candidate);
-      }
-    }
-
-    return varargs;
+    return firstLine < secondLine || firstLine == secondLine && first.getColumnNo() < second.getColumnNo();
   }
 
   private static String methodName(DetailAST method) {
@@ -295,9 +419,5 @@ public final class MethodOrderCheck extends AbstractCheck {
       || type == TokenTypes.ENUM_DEF
       || type == TokenTypes.RECORD_DEF
       || type == TokenTypes.ANNOTATION_DEF;
-  }
-
-  private static boolean isNestedType(int type) {
-    return isType(type);
   }
 }

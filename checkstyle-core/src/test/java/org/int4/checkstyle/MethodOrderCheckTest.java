@@ -169,7 +169,7 @@ class MethodOrderCheckTest {
   }
 
   @Test
-  void shouldIgnoreCallsInNestedAndAnonymousTypes() throws Exception {
+  void shouldCheckCallsFromNestedAndAnonymousTypesToOuterType() throws Exception {
     assertThat(validate(
       """
       class Test {
@@ -189,7 +189,78 @@ class MethodOrderCheckTest {
         }
       }
       """
+    ))
+    .containsExactly(
+      "6: method.order",
+      "11: method.order"
+    );
+  }
+
+  @Test
+  void shouldAcceptNestedAndAnonymousTypeCallsToLaterOuterMethods() throws Exception {
+    assertThat(validate(
+      """
+      class Test {
+        void top() {
+          class Local {
+            void nested() {
+              low();
+            }
+          }
+          Object o = new Object() {
+            void anonymous() {
+              low();
+            }
+          };
+        }
+        void low() {
+        }
+      }
+      """
     )).isEmpty();
+  }
+
+  @Test
+  void shouldCheckExplicitCallsFromLocalTypesToOuterType() throws Exception {
+    assertThat(validate(
+      """
+      class Test {
+        void low() {
+        }
+        static void staticLow() {
+        }
+        void method() {
+          class Local {
+            void nested() {
+              Test.this.low();
+              Test.staticLow();
+            }
+          }
+        }
+      }
+      """
+    ))
+    .containsExactly(
+      "8: method.order",
+      "8: method.order"
+    );
+  }
+
+  @Test
+  void shouldCheckCallsFromNestedClassToOuterType() throws Exception {
+    assertThat(validate(
+      """
+      class Test {
+        static void low() {
+        }
+        static class Nested {
+          void top() {
+            low();
+          }
+        }
+      }
+      """
+    )).containsExactly("5: method.order");
   }
 
   @Test
@@ -282,7 +353,8 @@ class MethodOrderCheckTest {
         }
       }
       """
-    )).containsExactly(
+    ))
+    .containsExactly(
       "5: method.order",
       "13: method.order",
       "20: method.order"

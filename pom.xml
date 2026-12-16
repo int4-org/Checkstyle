@@ -10,6 +10,7 @@
   <description>
     Custom Checkstyle checks
   </description>
+  <url>https://github.com/int4-org/Checkstyle</url>
 
   <modules>
     <module>checkstyle-core</module>
@@ -29,6 +30,27 @@
       <comments>This project is licensed under the MIT License.</comments>
     </license>
   </licenses>
+
+  <scm>
+    <url>https://github.com/int4-org/Checkstyle</url>
+    <connection>scm:git:https://github.com/int4-org/Checkstyle.git</connection>
+  </scm>
+
+  <developers>
+    <developer>
+      <id>hjohn</id>
+      <name>John Hendrikx</name>
+      <email>john.hendrikx@gmail.com</email>
+    </developer>
+  </developers>
+
+  <distributionManagement>
+    <repository>
+      <id>sonatype-nexus-staging</id>
+      <name>Sonatype Nexus release repository</name>
+      <url>https://oss.sonatype.org/service/local/staging/deploy/maven2/</url>
+    </repository>
+  </distributionManagement>
 
   <!-- always available as test dependencies -->
   <dependencies>
@@ -188,6 +210,19 @@
         </executions>
       </plugin>
 
+      <!-- Deployment -->
+      <plugin>
+        <groupId>org.sonatype.plugins</groupId>
+        <artifactId>nexus-staging-maven-plugin</artifactId>
+        <version>1.7.0</version>
+        <extensions>true</extensions>
+        <configuration>
+          <serverId>sonatype-nexus-staging</serverId>
+          <nexusUrl>https://ossrh-staging-api.central.sonatype.com/</nexusUrl>
+          <autoReleaseAfterClose>true</autoReleaseAfterClose>
+        </configuration>
+      </plugin>
+
       <!-- required to remove variables from final poms that get deployed -->
       <plugin>
         <groupId>org.codehaus.mojo</groupId>
@@ -214,6 +249,51 @@
           </execution>
         </executions>
       </plugin>
+
+      <plugin>
+        <artifactId>maven-scm-plugin</artifactId>
+        <version>1.9.4</version>
+        <configuration>
+          <tag>${project.version}</tag>
+        </configuration>
+      </plugin>
     </plugins>
   </build>
+
+  <profiles>
+    <!-- GPG Signature on release -->
+    <profile>
+      <id>release-sign-artifacts</id>
+      <activation>
+        <property>
+          <name>performRelease</name>
+          <value>true</value>
+        </property>
+      </activation>
+      <build>
+        <plugins>
+          <plugin>
+            <groupId>org.apache.maven.plugins</groupId>
+            <artifactId>maven-gpg-plugin</artifactId>
+            <version>3.0.1</version>
+            <executions>
+              <execution>
+                <id>sign-artifacts</id>
+                <phase>verify</phase>
+                <goals>
+                  <goal>sign</goal>
+                </goals>
+                <configuration>
+                  <gpgArguments>
+                    <arg>--pinentry-mode</arg>
+                    <arg>loopback</arg>
+                  </gpgArguments>
+                </configuration>
+              </execution>
+            </executions>
+          </plugin>
+        </plugins>
+      </build>
+    </profile>
+  </profiles>
 </project>

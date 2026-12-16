@@ -250,7 +250,8 @@ class BracingCheckTest {
         }
       }
       """
-    )).containsExactly(
+    ))
+    .containsExactly(
       "3: brace.opening.not.closed.together",
       "5: brace.closing.line.opens.unmatched",
       "7: brace.closing.line.shared"

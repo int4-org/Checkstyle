@@ -95,7 +95,8 @@ class NoSpaceAfterKeywordCheckTest {
         }
       }
       """
-    )).containsExactly(
+    ))
+    .containsExactly(
       "3: keyword.space.after",
       "5: keyword.space.after",
       "7: keyword.space.after",

@@ -75,7 +75,8 @@ class NoSpaceAfterCastCheckTest {
         }
       }
       """
-    )).containsExactly(
+    ))
+    .containsExactly(
       "3: cast.space.after",
       "4: cast.space.after"
     );

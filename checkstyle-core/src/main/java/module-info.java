@@ -26,7 +26,7 @@
  * Module containing custom Checkstyle checks.
  */
 module org.int4.checkstyle.core {
-  requires com.puppycrawl.tools.checkstyle;
+  requires transitive com.puppycrawl.tools.checkstyle;
 
   exports org.int4.checkstyle;
 }

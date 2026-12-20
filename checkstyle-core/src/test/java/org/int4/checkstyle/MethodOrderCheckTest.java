@@ -247,7 +247,96 @@ class MethodOrderCheckTest {
   }
 
   @Test
-  void shouldCheckCallsFromNestedClassToOuterType() throws Exception {
+  void shouldIgnoreCallsToMoreVisibleMethods() throws Exception {
+    assertThat(validate(
+      """
+      class Test {
+        public void getValue() {
+        }
+        protected void getProtected() {
+        }
+        void packageMethod() {
+          getValue();
+          getProtected();
+        }
+        private void privateMethod() {
+          getValue();
+        }
+      }
+      """
+    )).isEmpty();
+  }
+
+  @Test
+  void shouldCheckCallsToLessVisibleMethods() throws Exception {
+    assertThat(validate(
+      """
+      class Test {
+        private void low() {
+        }
+        public void top() {
+          low();
+        }
+      }
+      """
+    )).containsExactly("4: method.order");
+  }
+
+  @Test
+  void shouldCheckCallsWithinApiVisibilityLevel() throws Exception {
+    assertThat(validate(
+      """
+      class Test {
+        public void getValue() {
+        }
+        protected void top() {
+          getValue();
+        }
+      }
+      """
+    )).containsExactly("4: method.order");
+  }
+
+  @Test
+  void shouldIgnoreCallsFromAnonymousTypeToEnclosingApiMethod() throws Exception {
+    assertThat(validate(
+      """
+      class Test {
+        public void requestLayout() {
+        }
+        Object property() {
+          return new Object() {
+            public void invalidated() {
+              requestLayout();
+            }
+          };
+        }
+      }
+      """
+    )).isEmpty();
+  }
+
+  @Test
+  void shouldCheckCallsFromAnonymousTypeToEnclosingInternalMethod() throws Exception {
+    assertThat(validate(
+      """
+      class Test {
+        void low() {
+        }
+        Object property() {
+          return new Object() {
+            public void invalidated() {
+              low();
+            }
+          };
+        }
+      }
+      """
+    )).containsExactly("6: method.order");
+  }
+
+  @Test
+  void shouldIgnoreCallsFromNestedClassToOuterType() throws Exception {
     assertThat(validate(
       """
       class Test {
@@ -256,11 +345,29 @@ class MethodOrderCheckTest {
         static class Nested {
           void top() {
             low();
+            Test.low();
           }
         }
       }
       """
-    )).containsExactly("5: method.order");
+    )).isEmpty();
+  }
+
+  @Test
+  void shouldIgnoreCallsFromNestedClassToOuterAbstractMethods() throws Exception {
+    assertThat(validate(
+      """
+      abstract class Test {
+        abstract void low();
+
+        class Nested {
+          void top() {
+            low();
+          }
+        }
+      }
+      """
+    )).isEmpty();
   }
 
   @Test
@@ -276,6 +383,48 @@ class MethodOrderCheckTest {
       }
       """
     )).containsExactly("4: method.order");
+  }
+
+  @Test
+  void shouldIgnoreAmbiguousOverloadWhenOuterOverloadComesLater() throws Exception {
+    assertThat(validate(
+      """
+      class Test {
+        static class Outer {
+          static class Raw extends Outer {
+            void value(String s, int a, int b) {
+            }
+            void value(int a, int b, int c, int d) {
+              value(a, b, c);
+            }
+          }
+          static void value(int a, int b, int c) {
+          }
+        }
+      }
+      """
+    )).isEmpty();
+  }
+
+  @Test
+  void shouldReportAmbiguousOverloadWhenAllPossibleTargetsComeEarlier() throws Exception {
+    assertThat(validate(
+      """
+      class Test {
+        static void value(int a, int b, int c) {
+        }
+        void method() {
+          class Local {
+            void value(int a, int b, int c) {
+            }
+            void top() {
+              value(1, 2, 3);
+            }
+          }
+        }
+      }
+      """
+    )).containsExactly("8: method.order");
   }
 
   @Test

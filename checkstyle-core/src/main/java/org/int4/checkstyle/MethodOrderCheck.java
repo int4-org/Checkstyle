@@ -33,17 +33,27 @@ import java.util.Set;
 
 import com.puppycrawl.tools.checkstyle.api.AbstractCheck;
 import com.puppycrawl.tools.checkstyle.api.DetailAST;
+import com.puppycrawl.tools.checkstyle.api.Scope;
 import com.puppycrawl.tools.checkstyle.api.TokenTypes;
+import com.puppycrawl.tools.checkstyle.utils.ScopeUtil;
 
 /**
  * Enforces that methods are declared in high-to-low level order: a method that
  * calls another method declared in the same type must appear before that method.
- * Calls from nested, local and anonymous types to methods of their enclosing
- * type are also checked against source order.
+ * Calls from local and anonymous types to internal methods of their enclosing
+ * type are also checked against source order. Calls from member nested types to
+ * their enclosing type are ignored so member types can remain below the
+ * enclosing type's API. Public and protected methods of API types form the API
+ * level, while package-private and private methods, and methods of local or
+ * anonymous types, form the internal level. Calls from an internal method to a
+ * method on the API level are ignored because API methods may be declared before
+ * their internal callers.
  * <p>
  * Calls are resolved by method name and argument count for unqualified calls,
  * {@code this.name(...)} calls, {@code Outer.this.name(...)} calls and
- * {@code TypeName.name(...)} calls. Calls made through other receivers are not
+ * {@code TypeName.name(...)} calls. When a call could match overloads or methods
+ * in multiple enclosing types, it is only reported when every possible target
+ * is declared before the caller. Calls made through other receivers are not
  * resolved.
  */
 public final class MethodOrderCheck extends AbstractCheck {
@@ -59,12 +69,14 @@ public final class MethodOrderCheck extends AbstractCheck {
   private static final class TypeInfo {
     final DetailAST objBlock;
     final String name;
+    final boolean memberNested;
     final List<DeclaredMethod> methods = new ArrayList<>();
     TypeInfo enclosing;
 
     TypeInfo(DetailAST objBlock, String name) {
       this.objBlock = objBlock;
       this.name = name;
+      this.memberNested = isMemberNested(objBlock);
     }
   }
 
@@ -74,10 +86,11 @@ public final class MethodOrderCheck extends AbstractCheck {
    * @param name the declared name
    * @param parameterCount the number of declared parameters
    * @param varargs whether the method has a varargs parameter
+   * @param apiVisible whether the method is public or protected
    * @param ast the method declaration node
    * @param index the declaration order within the type body
    */
-  private record DeclaredMethod(String name, int parameterCount, boolean varargs, DetailAST ast, int index) {
+  private record DeclaredMethod(String name, int parameterCount, boolean varargs, boolean apiVisible, DetailAST ast, int index) {
   }
 
   /**
@@ -147,7 +160,14 @@ public final class MethodOrderCheck extends AbstractCheck {
         String name = methodName(child);
 
         if(name != null) {
-          type.methods.add(new DeclaredMethod(name, countParameters(child), hasVarargs(child), child, index++));
+          type.methods.add(new DeclaredMethod(
+            name,
+            countParameters(child),
+            hasVarargs(child),
+            isApiVisible(child),
+            child,
+            index++
+          ));
         }
       }
     }
@@ -182,13 +202,13 @@ public final class MethodOrderCheck extends AbstractCheck {
 
       collectCalls(caller.ast(), calls);
 
-      Set<Resolution> reportedTargets = new HashSet<>();
+      Set<List<Resolution>> reportedTargets = new HashSet<>();
 
       for(Call call : calls) {
-        Resolution resolution = resolve(type, call);
+        List<Resolution> resolutions = resolve(type, call);
 
-        if(resolution != null && isViolation(type, caller, resolution) && reportedTargets.add(resolution)) {
-          DeclaredMethod target = resolution.methods().get(0);
+        if(!resolutions.isEmpty() && isViolation(type, caller, resolutions) && reportedTargets.add(resolutions)) {
+          DeclaredMethod target = resolutions.get(0).methods().get(0);
 
           log(caller.ast(), "method.order", caller.name(), call.name(), target.ast().getLineNo());
         }
@@ -196,36 +216,76 @@ public final class MethodOrderCheck extends AbstractCheck {
     }
   }
 
+  private static boolean isViolation(TypeInfo callerType, DeclaredMethod caller, List<Resolution> resolutions) {
+    return resolutions.stream().allMatch(resolution -> isViolation(callerType, caller, resolution));
+  }
+
   private static boolean isViolation(TypeInfo callerType, DeclaredMethod caller, Resolution resolution) {
     List<DeclaredMethod> targets = resolution.methods();
+
+    if(targets.stream().anyMatch(target -> isHigherLevel(target, resolution.type(), caller, callerType))) {
+      return false;
+    }
 
     if(resolution.type() == callerType) {
       return targets.stream().allMatch(target -> target.index() < caller.index());
     }
 
+    if(callerType.memberNested) {
+      return false;
+    }
+
     return targets.stream().allMatch(target -> isBefore(target.ast(), caller.ast()));
   }
 
-  private static Resolution resolve(TypeInfo callerType, Call call) {
+  private static boolean isHigherLevel(DeclaredMethod target, TypeInfo targetType, DeclaredMethod caller, TypeInfo callerType) {
+    return isApi(target, targetType) && !isApi(caller, callerType);
+  }
+
+  private static boolean isApi(DeclaredMethod method, TypeInfo type) {
+    return method.apiVisible() && isApiType(type);
+  }
+
+  private static boolean isApiType(TypeInfo type) {
+    if(type.name.isEmpty()) {
+      return false;
+    }
+
+    if(type.memberNested) {
+      return type.enclosing != null && isApiType(type.enclosing);
+    }
+
+    return type.enclosing == null;
+  }
+
+  private static List<Resolution> resolve(TypeInfo callerType, Call call) {
     if(call.receiver() == Receiver.THIS) {
-      return resolutionFor(callerType, call);
+      return resolutionsFor(callerType, call);
     }
 
     if(call.receiver() == Receiver.EXPLICIT_TYPE) {
       TypeInfo targetType = findTypeByName(callerType, call.receiverType());
 
-      return targetType == null ? null : resolutionFor(targetType, call);
+      return targetType == null ? List.of() : resolutionsFor(targetType, call);
     }
+
+    List<Resolution> resolutions = new ArrayList<>();
 
     for(TypeInfo type = callerType; type != null; type = type.enclosing) {
       Resolution resolution = resolutionFor(type, call);
 
       if(resolution != null) {
-        return resolution;
+        resolutions.add(resolution);
       }
     }
 
-    return null;
+    return resolutions;
+  }
+
+  private static List<Resolution> resolutionsFor(TypeInfo type, Call call) {
+    Resolution resolution = resolutionFor(type, call);
+
+    return resolution == null ? List.of() : List.of(resolution);
   }
 
   private static Resolution resolutionFor(TypeInfo type, Call call) {
@@ -371,6 +431,12 @@ public final class MethodOrderCheck extends AbstractCheck {
     return count;
   }
 
+  private static boolean isApiVisible(DetailAST method) {
+    Scope scope = ScopeUtil.getScope(method);
+
+    return scope == Scope.PUBLIC || scope == Scope.PROTECTED;
+  }
+
   private static boolean hasVarargs(DetailAST method) {
     DetailAST parameters = method.findFirstToken(TokenTypes.PARAMETERS);
 
@@ -411,6 +477,13 @@ public final class MethodOrderCheck extends AbstractCheck {
     }
 
     return "";
+  }
+
+  private static boolean isMemberNested(DetailAST objBlock) {
+    DetailAST parent = objBlock.getParent();
+
+    return parent != null && isType(parent.getType()) && parent.getParent() != null
+      && parent.getParent().getType() == TokenTypes.OBJBLOCK;
   }
 
   private static boolean isType(int type) {

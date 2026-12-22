@@ -161,6 +161,50 @@ class BracingCheckTest {
   }
 
   @Test
+  void shouldAcceptCommentsAfterMethodDeclarationBodyBrace() throws Exception {
+    assertThat(validate(
+      """
+      class Test {
+        void method(
+          int a,
+          int b
+        ) { // trailing comment
+          foo(a, b);
+        }
+
+        void other(
+          int a
+        ) /* inline comment */ { /* trailing comment */
+          foo(a);
+        }
+      }
+      """
+    )).isEmpty();
+  }
+
+  @Test
+  void shouldAcceptMultiLineDeclarationClausesAndComments() throws Exception {
+    assertThat(validate(
+      """
+      class Test {
+        void method(
+          int value
+        ) throws Exception { // comment
+        }
+
+        record Nested(
+          int value
+        ) implements Runnable { // comment
+          @Override
+          public void run() {
+          }
+        }
+      }
+      """
+    )).isEmpty();
+  }
+
+  @Test
   void shouldAcceptSingleLineMatchedBraces() throws Exception {
     assertThat(validate(
       """

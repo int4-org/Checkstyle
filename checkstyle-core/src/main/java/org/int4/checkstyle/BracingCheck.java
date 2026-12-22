@@ -140,7 +140,7 @@ public final class BracingCheck extends AbstractFileSetCheck {
       if(startsWithClosingBrace(lines, line)) {
         List<Character> unmatchedOpens = unmatchedOpensOnLine(entry.getValue());
 
-        if(!unmatchedOpens.isEmpty() && !isAllowedBlockOpener(lines, line)) {
+        if(!unmatchedOpens.isEmpty() && !isAllowedBlockOpener(lines, line, unmatchedOpens)) {
           log(line, "brace.closing.line.opens.unmatched");
         }
       }
@@ -153,8 +153,10 @@ public final class BracingCheck extends AbstractFileSetCheck {
     return !text.isEmpty() && isClosing(text.charAt(0));
   }
 
-  private static boolean isAllowedBlockOpener(String[] lines, int line) {
-    return lines[line - 1].strip().equals(") {");
+  private static boolean isAllowedBlockOpener(String[] lines, int line, List<Character> unmatchedOpens) {
+    return lines[line - 1].stripLeading().startsWith(")")
+      && unmatchedOpens.size() == 1
+      && unmatchedOpens.get(0) == '{';
   }
 
   private static List<Character> unmatchedOpensOnLine(List<Character> lineBraces) {

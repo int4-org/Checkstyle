@@ -63,6 +63,22 @@ class NoSpaceAfterCastCheckTest {
   }
 
   @Test
+  void shouldAcceptCommentAfterCast() throws Exception {
+    assertThat(validate(
+      """
+      class Test {
+        long method(long width) {
+          long first = (long) /* comment */ width;
+          long second = (long)/* comment */width;
+
+          return first + second;
+        }
+      }
+      """
+    )).isEmpty();
+  }
+
+  @Test
   void shouldRejectWhitespaceAfterCast() throws Exception {
     assertThat(validate(
       """

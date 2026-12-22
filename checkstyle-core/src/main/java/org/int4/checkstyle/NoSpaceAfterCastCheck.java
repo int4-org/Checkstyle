@@ -72,6 +72,19 @@ public final class NoSpaceAfterCastCheck extends AbstractCheck {
     String line = getLine(lineNo - 1);
     int position = closingParen.getColumnNo() + 1;
 
-    return position >= line.length() || Character.isWhitespace(line.charAt(position));
+    if(position >= line.length()) {
+      return true;
+    }
+
+    if(!Character.isWhitespace(line.charAt(position))) {
+      return false;
+    }
+
+    while(position < line.length() && Character.isWhitespace(line.charAt(position))) {
+      position++;
+    }
+
+    return position + 1 >= line.length() || line.charAt(position) != '/'
+      || line.charAt(position + 1) != '/' && line.charAt(position + 1) != '*';
   }
 }
